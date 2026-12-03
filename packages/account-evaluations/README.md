@@ -60,6 +60,8 @@ Signup checks for multiple-account abuse. Login checks for account sharing.
 
 Attempts with risk scores of 75 or higher are blocked. Set `blockThreshold` to change that cutoff or `mode: "monitor"` to evaluate without blocking. If you're in monitor mode, you can check your Stripe Radar dashboard to analyze the results before moving to enforcement.
 
+Absent or malformed Radar session headers use IP-based fallback when available. If no usable device evidence remains, the configured failure policy applies.
+
 If a risk check cannot complete, normal authentication continues (`failureMode: "open"`, the default). Set `failureMode: "closed"` to reject those attempts.
 
 ## License
