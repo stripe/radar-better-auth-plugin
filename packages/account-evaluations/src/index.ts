@@ -171,10 +171,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
     // Try using the Radar Session first (this provides the most accurate signal)
     const headers = ctx.headers ?? ctx.request?.headers;
     const token = headers?.get(RADAR_SESSION_HEADER);
-    if (token !== null && token !== undefined) {
-      if (!/^rse_[a-zA-Z0-9_]{1,250}$/.test(token)) {
-        throw deviceError("INVALID_RADAR_SESSION");
-      }
+    if (token && /^rse_[a-zA-Z0-9_]{1,250}$/.test(token)) {
       return { radar_session: token };
     }
 

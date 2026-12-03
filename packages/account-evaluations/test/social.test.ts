@@ -232,9 +232,13 @@ describe.each(["database", "cookie"] as const)(
       );
     });
 
-    it.each(["registration", "login"])(
-      "blocks high-risk %s before creating a user or session",
-      async (activity) => {
+    it.each(
+      ["registration", "login"].flatMap((activity) =>
+        ["rse_start", "invalid"].map((radar) => ({ activity, radar })),
+      ),
+    )(
+      "blocks high-risk $activity before creating a user or session ($radar)",
+      async ({ activity, radar }) => {
         const app = await setup(
           { resolveCustomer: async () => "cus_social" },
           { account: { storeStateStrategy } },
@@ -242,9 +246,18 @@ describe.each(["database", "cookie"] as const)(
         if (activity === "login") await app.complete(await app.start());
         const users = app.db.user!.length;
         const sessions = app.db.session!.length;
+        const accounts = app.db.account!.length;
+        app.client.evaluate.mockClear();
         app.client.reportDecision.mockClear();
         app.setScore(80);
-        const response = await app.complete(await app.start());
+        const response = await app.complete(
+          await app.start({
+            "x-stripe-radar-session": radar,
+            "x-forwarded-for": "203.0.113.10",
+            "user-agent": "test-browser",
+            referer: `${baseURL}/login`,
+          }),
+        );
         expect(response.status).toBe(302);
         expect(
           new URL(response.headers.get("location")!).searchParams.get("error"),
@@ -254,10 +267,57 @@ describe.each(["database", "cookie"] as const)(
         );
         expect(app.db.user).toHaveLength(users);
         expect(app.db.session).toHaveLength(sessions);
-        if (activity === "registration") expect(app.db.account).toHaveLength(0);
+        expect(app.db.account).toHaveLength(accounts);
+        expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
+          customerId: "cus_social",
+          activity,
+          clientDetails:
+            radar === "rse_start"
+              ? { radar_session: radar }
+              : {
+                  data: {
+                    ip: "203.0.113.10",
+                    user_agent: "test-browser",
+                    referrer: `${baseURL}/login`,
+                  },
+                },
+        });
         expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ activity, status: "blocked" }),
         );
+      },
+    );
+
+    it.each([null, "invalid"])(
+      "preserves the initiating request's IP fallback (%s)",
+      async (radar) => {
+        const app = await setup({}, { account: { storeStateStrategy } });
+        await app.complete(
+          await app.start({
+            ...(radar !== null ? { "x-stripe-radar-session": radar } : {}),
+            "x-forwarded-for": "203.0.113.10",
+            "user-agent": "test-browser",
+            referer: `${baseURL}/login`,
+          }),
+        );
+        expect(app.db.session).toHaveLength(1);
+        expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            activity: "registration",
+            status: "allowed",
+          }),
+        );
+        expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
+          contactEmail: "social@example.com",
+          activity: "registration",
+          clientDetails: {
+            data: {
+              ip: "203.0.113.10",
+              user_agent: "test-browser",
+              referrer: `${baseURL}/login`,
+            },
+          },
+        });
       },
     );
 
@@ -383,28 +443,6 @@ describe("social authentication policies", () => {
     },
   );
 
-  it("preserves the initiating request's IP fallback", async () => {
-    const app = await setup();
-    await app.complete(
-      await app.start({
-        "x-forwarded-for": "203.0.113.10",
-        "user-agent": "test-browser",
-        referer: `${baseURL}/login`,
-      }),
-    );
-    expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
-      contactEmail: "social@example.com",
-      activity: "registration",
-      clientDetails: {
-        data: {
-          ip: "203.0.113.10",
-          user_agent: "test-browser",
-          referrer: `${baseURL}/login`,
-        },
-      },
-    });
-  });
-
   it.each(["open", "closed"] as const)(
     "preserves %s behavior for missing device evidence",
     async (failureMode) => {
@@ -529,15 +567,18 @@ describe("social authentication policies", () => {
     expect(app.db.session).toHaveLength(1);
   });
 
-  it("preserves invalid Radar evidence until the verified callback", async () => {
+  it("preserves missing evidence for a malformed Radar header until the verified callback", async () => {
     const onError = vi.fn();
-    const app = await setup({ failureMode: "closed", onError });
+    const app = await setup(
+      { failureMode: "closed", onError },
+      { advanced: { ipAddress: { disableIpTracking: true } } },
+    );
     const flow = await app.start({ "x-stripe-radar-session": "invalid" });
     expect(onError).not.toHaveBeenCalled();
     const response = await app.complete(flow);
     expect(
       new URL(response.headers.get("location")!).searchParams.get("error"),
-    ).toBe("INVALID_RADAR_SESSION");
+    ).toBe("RADAR_SESSION_REQUIRED");
     expect(app.client.evaluate).not.toHaveBeenCalled();
     expect(app.db.user).toHaveLength(0);
   });
@@ -599,6 +640,51 @@ describe("social authentication policies", () => {
       expect.objectContaining({ activity: "registration", status: "blocked" }),
     );
   });
+
+  it.each(["registration", "login"])(
+    "blocks high-risk ID-token %s using malformed-header IP fallback",
+    async (activity) => {
+      const app = await setup({ resolveCustomer: async () => "cus_social" });
+      if (activity === "login") expect((await app.idToken()).status).toBe(200);
+      const counts = [
+        app.db.user!.length,
+        app.db.account!.length,
+        app.db.session!.length,
+      ];
+      app.client.evaluate.mockClear();
+      app.client.reportDecision.mockClear();
+      app.setScore(80);
+      const response = await app.request(
+        "/sign-in/social",
+        {
+          provider: "google",
+          idToken: { token: "valid-token" },
+        },
+        {
+          "x-stripe-radar-session": "invalid",
+          "x-forwarded-for": "203.0.113.10",
+        },
+      );
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        code: "ACCOUNT_EVALUATION_BLOCKED",
+      });
+      expect(response.headers.get("set-cookie")).toBeNull();
+      expect([
+        app.db.user!.length,
+        app.db.account!.length,
+        app.db.session!.length,
+      ]).toEqual(counts);
+      expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
+        customerId: "cus_social",
+        activity,
+        clientDetails: { data: { ip: "203.0.113.10" } },
+      });
+      expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ activity, status: "blocked" }),
+      );
+    },
+  );
 
   it("evaluates direct ID-token signup and login after token verification", async () => {
     const app = await setup({ resolveCustomer: async () => "cus_social" });

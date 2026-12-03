@@ -65,7 +65,7 @@ function setup(
         headers: {
           "content-type": "application/json",
           origin: "http://localhost:3000",
-          ...(radar ? { "x-stripe-radar-session": radar } : {}),
+          ...(radar !== null ? { "x-stripe-radar-session": radar } : {}),
           ...additionalHeaders,
         },
         body: JSON.stringify(body),
@@ -503,38 +503,113 @@ describe("Better Auth integration", () => {
   describe.each([undefined, "closed", "open"] as const)(
     "device failures with failureMode: %s",
     (failureMode) => {
-      it.each([
-        { path: "/sign-up/email", radar: null, code: "RADAR_SESSION_REQUIRED" },
-        { path: "/sign-in/email", radar: null, code: "RADAR_SESSION_REQUIRED" },
-        {
-          path: "/sign-up/email",
-          radar: "invalid",
-          code: "INVALID_RADAR_SESSION",
+      it.each(
+        ["/sign-up/email", "/sign-in/email"].flatMap((path) =>
+          [
+            "rse_valid",
+            null,
+            "invalid",
+            "",
+            "rse_",
+            "rse_invalid!",
+            `rse_${"a".repeat(251)}`,
+          ].map((radar) => ({ path, radar })),
+        ),
+      )(
+        "$path blocks high-risk attempts with IP fallback ($radar)",
+        async ({ path, radar }) => {
+          const onError = vi.fn();
+          const onDecision = vi.fn();
+          const app = setup({
+            failureMode,
+            resolveCustomer: async () => "cus_existing",
+            onError,
+            onDecision,
+          });
+          if (path === "/sign-in/email")
+            expect((await app.signup()).status).toBe(200);
+          app.client.evaluate.mockClear();
+          app.client.reportDecision.mockClear();
+          onDecision.mockClear();
+          const counts = [
+            app.db.user!.length,
+            app.db.account!.length,
+            app.db.session!.length,
+          ];
+          app.setScore(80);
+          const response = await app.request(
+            path,
+            { name: "Test", email: "user@example.com", password },
+            radar,
+            {
+              "x-forwarded-for": "203.0.113.10",
+              "user-agent": "test-agent",
+              referer: "https://example.com/register",
+            },
+          );
+          expect(response.status).toBe(403);
+          expect(await response.json()).toMatchObject({
+            code: "ACCOUNT_EVALUATION_BLOCKED",
+          });
+          expect([
+            app.db.user!.length,
+            app.db.account!.length,
+            app.db.session!.length,
+          ]).toEqual(counts);
+          expect(response.headers.get("set-cookie")).toBeNull();
+          const activity = path === "/sign-up/email" ? "registration" : "login";
+          expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
+            customerId: "cus_existing",
+            activity,
+            clientDetails:
+              radar === "rse_valid"
+                ? { radar_session: radar }
+                : {
+                    data: {
+                      ip: "203.0.113.10",
+                      user_agent: "test-agent",
+                      referrer: "https://example.com/register",
+                    },
+                  },
+          });
+          expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith({
+            customerId: "cus_existing",
+            evaluationId: "acctevl_test123",
+            activity,
+            status: "blocked",
+          });
+          expect(onDecision).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              activity,
+              status: "blocked",
+              reported: true,
+            }),
+          );
+          expect(onError).not.toHaveBeenCalled();
         },
-        {
-          path: "/sign-in/email",
-          radar: "invalid",
-          code: "INVALID_RADAR_SESSION",
-        },
-        {
-          path: "/sign-up/email",
-          radar: "rse_",
-          code: "INVALID_RADAR_SESSION",
-        },
-        {
-          path: "/sign-in/email",
-          radar: "rse_",
-          code: "INVALID_RADAR_SESSION",
-        },
-      ])(
-        "$path handles $code ($radar) before creating a session",
-        async ({ path, radar, code }) => {
+      );
+
+      it.each(
+        ["/sign-up/email", "/sign-in/email"].flatMap((path) =>
+          [
+            null,
+            "invalid",
+            "",
+            "rse_",
+            "rse_invalid!",
+            `rse_${"a".repeat(251)}`,
+          ].map((radar) => ({ path, radar })),
+        ),
+      )(
+        "$path handles missing evidence ($radar) before creating a session",
+        async ({ path, radar }) => {
+          const code = "RADAR_SESSION_REQUIRED";
           const resolveCustomer = vi.fn().mockResolvedValue("cus_existing");
           const onError = vi.fn();
           const onDecision = vi.fn();
           const app = setup(
             { failureMode, resolveCustomer, onError, onDecision },
-            { advanced: { ipAddress: { disableIpTracking: radar === null } } },
+            { advanced: { ipAddress: { disableIpTracking: true } } },
           );
           if (path === "/sign-in/email")
             expect((await app.signup()).status).toBe(200);
@@ -547,7 +622,7 @@ describe("Better Auth integration", () => {
             path,
             { name: "Test", email: "user@example.com", password },
             radar,
-            radar ? { "x-forwarded-for": "203.0.113.10" } : {},
+            { "x-forwarded-for": "203.0.113.10" },
           );
           expect(result.status).toBe(failureMode !== "closed" ? 200 : 400);
           expect(app.db.session).toHaveLength(
@@ -620,60 +695,74 @@ describe("Better Auth integration", () => {
     },
   );
 
-  it("derives sessionless details using Better Auth's configured headers and proxies", async () => {
-    const app = setup(
-      { resolveCustomer: async () => "cus_existing" },
-      {
-        advanced: {
-          ipAddress: {
-            ipAddressHeaders: ["x-client-ip"],
-            trustedProxies: ["192.0.2.10"],
-          },
-        },
-      },
-    );
-    const headers = {
-      "x-forwarded-for": "198.51.100.99",
-      "x-client-ip": "198.51.100.50, 203.0.113.10, 192.0.2.10",
-      "user-agent": "test-agent",
-      referer: "https://example.com/register",
-    };
-    expect(
-      (
-        await app.request(
-          "/sign-up/email",
-          { name: "Test User", email: "user@example.com", password },
-          null,
-          headers,
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await app.request(
-          "/sign-in/email",
-          { email: "user@example.com", password },
-          null,
-          headers,
-        )
-      ).status,
-    ).toBe(200);
-    expect(app.client.evaluate).toHaveBeenCalledTimes(2);
-    for (const activity of ["registration", "login"]) {
-      expect(app.client.evaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          activity,
-          clientDetails: {
-            data: {
-              ip: "203.0.113.10",
-              user_agent: "test-agent",
-              referrer: "https://example.com/register",
+  it.each([
+    null,
+    "invalid",
+    "",
+    "rse_",
+    "rse_invalid!",
+    `rse_${"a".repeat(251)}`,
+  ])(
+    "derives fallback details using Better Auth's configured headers and proxies (%s)",
+    async (radar) => {
+      const app = setup(
+        { resolveCustomer: async () => "cus_existing" },
+        {
+          advanced: {
+            ipAddress: {
+              ipAddressHeaders: ["x-client-ip"],
+              trustedProxies: ["192.0.2.10"],
             },
           },
-        }),
+        },
       );
-    }
-  });
+      const headers = {
+        "x-forwarded-for": "198.51.100.99",
+        "x-client-ip": "198.51.100.50, 203.0.113.10, 192.0.2.10",
+        "user-agent": "test-agent",
+        referer: "https://example.com/register",
+      };
+      expect(
+        (
+          await app.request(
+            "/sign-up/email",
+            { name: "Test User", email: "user@example.com", password },
+            radar,
+            headers,
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await app.request(
+            "/sign-in/email",
+            { email: "user@example.com", password },
+            radar,
+            headers,
+          )
+        ).status,
+      ).toBe(200);
+      expect(app.client.evaluate).toHaveBeenCalledTimes(2);
+      expect(app.client.reportDecision).toHaveBeenCalledTimes(2);
+      for (const activity of ["registration", "login"]) {
+        expect(app.client.reportDecision).toHaveBeenCalledWith(
+          expect.objectContaining({ activity, status: "allowed" }),
+        );
+        expect(app.client.evaluate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            activity,
+            clientDetails: {
+              data: {
+                ip: "203.0.113.10",
+                user_agent: "test-agent",
+                referrer: "https://example.com/register",
+              },
+            },
+          }),
+        );
+      }
+    },
+  );
 
   it("allows service errors by default and requires opt-in to fail closed", async () => {
     const closed = setup({ failureMode: "closed" });
