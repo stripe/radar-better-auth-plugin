@@ -310,7 +310,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
 
   return {
     id: "account-evaluations",
-    version: "0.1.4",
+    version: "0.1.5",
     init() {
       return {
         options: {
