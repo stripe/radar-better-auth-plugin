@@ -50,6 +50,8 @@ await authClient.signIn.email({ email, password });
 
 Use your existing Better Auth handler.
 
+The client loads [Radar.js](https://docs.stripe.com/radar/radar-session#radar-js) automatically. If your auth page already loads Stripe.js, pass a custom `createRadarSession` callback that returns the session ID from your existing Stripe.js instance.
+
 ## Customer setup
 
 To evaluate logins, your app must create and store a Stripe Customer ID for each user. Implement `yourCustomerResolutionFn` in the example above to return that user's Customer ID, or `undefined` if none exists. Signup can be evaluated using email alone.

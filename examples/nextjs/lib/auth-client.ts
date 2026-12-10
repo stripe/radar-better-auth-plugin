@@ -3,7 +3,7 @@
 import { createAuthClient } from "better-auth/react";
 import { accountEvaluationsClient } from "@stripe/radar-better-auth/client";
 
-export function makeAuthClient(mock: boolean) {
+function makeAuthClient(mock: boolean) {
   return createAuthClient({
     plugins: [
       accountEvaluationsClient(
@@ -18,4 +18,17 @@ export function makeAuthClient(mock: boolean) {
       ),
     ],
   });
+}
+
+const browserClients = new Map<boolean, ReturnType<typeof makeAuthClient>>();
+
+export function getAuthClient(mock: boolean) {
+  if (typeof window === "undefined") return makeAuthClient(mock);
+
+  let client = browserClients.get(mock);
+  if (!client) {
+    client = makeAuthClient(mock);
+    browserClients.set(mock, client);
+  }
+  return client;
 }

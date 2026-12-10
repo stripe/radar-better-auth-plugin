@@ -1,13 +1,61 @@
 import type { BetterAuthClientPlugin } from "better-auth/client";
-import { loadStripe } from "@stripe/stripe-js/pure";
 import type { accountEvaluations } from "./index.js";
 import { RADAR_SESSION_HEADER, protectedPaths } from "./shared.js";
 
 export { RADAR_SESSION_HEADER } from "./shared.js";
 
+const RADAR_SCRIPT_URL = "https://js.stripe.com/endive/radar.js";
+
+type RadarFactory = (publishableKey: string) => {
+  createRadarSession(): Promise<{
+    radarSession?: { id: string };
+    error?: unknown;
+  }>;
+};
+
+let radarScriptPromise: Promise<RadarFactory> | undefined;
+
+async function loadRadar(): Promise<RadarFactory> {
+  const loadError = () =>
+    new Error("Radar.js could not load. Please try again.");
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    throw loadError();
+  }
+
+  const browser = window as Window & { Radar?: RadarFactory };
+  if (typeof browser.Radar === "function") return browser.Radar;
+
+  radarScriptPromise ??= new Promise<RadarFactory>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      `script[src="${RADAR_SCRIPT_URL}"]`,
+    );
+    const script = existing ?? document.createElement("script");
+    const finish = () => {
+      script.removeEventListener("load", finish);
+      script.removeEventListener("error", finish);
+      if (typeof browser.Radar === "function") {
+        resolve(browser.Radar);
+      } else {
+        script.remove();
+        reject(loadError());
+      }
+    };
+    script.addEventListener("load", finish);
+    script.addEventListener("error", finish);
+    if (!existing) {
+      script.src = RADAR_SCRIPT_URL;
+      script.async = true;
+      document.head.appendChild(script);
+    }
+  }).finally(() => {
+    radarScriptPromise = undefined;
+  });
+  return radarScriptPromise;
+}
+
 export type AccountEvaluationsClientOptions = (
   | {
-      /** Loads Stripe.js for Radar collection. */
+      /** Loads Radar.js for Radar collection. */
       publishableKey: string;
       createRadarSession?: never;
     }
@@ -35,23 +83,18 @@ export function accountEvaluationsClient(
   ) {
     throw new Error("A Stripe publishableKey is required.");
   }
-  let stripePromise: ReturnType<typeof loadStripe> | undefined;
+  let radar: ReturnType<RadarFactory> | undefined;
   const createRadarSession =
     options.createRadarSession ??
     (async () => {
-      stripePromise ??= loadStripe(options.publishableKey!).catch((error) => {
-        stripePromise = undefined;
-        throw error;
-      });
-      const stripe = await stripePromise;
-      if (!stripe) {
-        stripePromise = undefined;
-        throw new Error("Stripe.js could not load. Please try again.");
+      if (!radar) {
+        const Radar = await loadRadar();
+        radar ??= Radar(options.publishableKey!);
       }
-      const result = await stripe.createRadarSession();
-      if (result.error)
+      const { radarSession, error } = await radar.createRadarSession();
+      if (error || !radarSession)
         throw new Error("Device verification failed. Please try again.");
-      return result.radarSession.id;
+      return radarSession.id;
     });
 
   async function collectRadarSession() {

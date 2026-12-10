@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { makeAuthClient } from "@/lib/auth-client";
+import { useState } from "react";
+import { getAuthClient } from "@/lib/auth-client";
 
 const scenarios = [
   { label: "Normal", score: 20, email: "normal_scoring_email@example.com" },
@@ -16,7 +16,7 @@ export function AuthDemo({
   mock: boolean;
   monitor: boolean;
 }) {
-  const client = useMemo(() => makeAuthClient(mock), [mock]);
+  const client = getAuthClient(mock);
   const { data: session, isPending } = client.useSession();
   const [tab, setTab] = useState<"signup" | "login">("signup");
   const [name, setName] = useState("");
