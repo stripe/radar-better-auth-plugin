@@ -1,13 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAuthClient } from "better-auth/client";
-import { loadStripe } from "@stripe/stripe-js/pure";
-import type { Stripe } from "@stripe/stripe-js";
 import {
   accountEvaluationsClient,
   type AccountEvaluationsClientOptions,
 } from "../src/client.js";
-
-vi.mock("@stripe/stripe-js/pure", () => ({ loadStripe: vi.fn() }));
 
 const signup = {
   name: "Test",
@@ -15,7 +11,32 @@ const signup = {
   password: "test-password-123",
 };
 const createRadarSession = vi.fn();
-const instance = { createRadarSession } as unknown as Stripe;
+const Radar = vi.fn((_key: string) => ({ createRadarSession }));
+
+function stubBrowser({ loaded = true } = {}) {
+  const browser: { Radar?: typeof Radar } = loaded ? { Radar } : {};
+  function makeScript() {
+    return Object.assign(new EventTarget(), {
+      src: "",
+      async: false,
+      remove: vi.fn(() => querySelector.mockReturnValue(null)),
+    });
+  }
+  const querySelector = vi.fn<() => ReturnType<typeof makeScript> | null>(
+    () => null,
+  );
+  const createElement = vi.fn(makeScript);
+  const appendChild = vi.fn((script: ReturnType<typeof makeScript>) => {
+    querySelector.mockReturnValue(script);
+  });
+  vi.stubGlobal("window", browser);
+  vi.stubGlobal("document", {
+    querySelector,
+    createElement,
+    head: { appendChild },
+  });
+  return { browser, makeScript, querySelector, createElement, appendChild };
+}
 
 function setup(
   options: AccountEvaluationsClientOptions = {
@@ -34,8 +55,8 @@ function setup(
 }
 
 beforeEach(() => {
-  vi.resetAllMocks();
-  vi.mocked(loadStripe).mockResolvedValue(instance);
+  vi.clearAllMocks();
+  createRadarSession.mockReset();
   createRadarSession.mockResolvedValue({ radarSession: { id: "rse_default" } });
 });
 
@@ -46,6 +67,7 @@ afterEach(() => {
 
 describe("publishable-key client configuration", () => {
   it("collects fresh Radar Sessions for social redirects and ID-token sign-in", async () => {
+    stubBrowser();
     const { client, fetcher } = setup();
     await client.signIn.social({ provider: "google", callbackURL: "/welcome" });
     await client.signIn.social({
@@ -61,11 +83,23 @@ describe("publishable-key client configuration", () => {
     }
   });
 
-  it("does not preload during SSR and collects fresh sessions for both auth methods", async () => {
+  it("skips collection during SSR and forwards protected requests", async () => {
     const { client, fetcher } = setup();
-    expect(loadStripe).not.toHaveBeenCalled();
-    await client.getSession();
-    expect(loadStripe).not.toHaveBeenCalled();
+    expect((await client.signUp.email(signup)).error).toBeNull();
+    expect(Radar).not.toHaveBeenCalled();
+    expect(
+      new Headers(fetcher.mock.calls[0]?.[1]?.headers).get(
+        "x-stripe-radar-session",
+      ),
+    ).toBeNull();
+  });
+
+  it("reuses an existing Radar.js instance for fresh signup and login sessions", async () => {
+    const { appendChild } = stubBrowser();
+    const { client, fetcher } = setup({
+      publishableKey: "pk_test_placeholder",
+      preload: false,
+    });
     createRadarSession
       .mockResolvedValueOnce({ radarSession: { id: "rse_signup" } })
       .mockResolvedValueOnce({ radarSession: { id: "rse_login" } });
@@ -74,7 +108,8 @@ describe("publishable-key client configuration", () => {
       email: signup.email,
       password: signup.password,
     });
-    expect(loadStripe).toHaveBeenCalledExactlyOnceWith("pk_test_placeholder");
+    expect(Radar).toHaveBeenCalledExactlyOnceWith("pk_test_placeholder");
+    expect(appendChild).not.toHaveBeenCalled();
     expect(createRadarSession).toHaveBeenCalledTimes(2);
     const authCalls = fetcher.mock.calls.filter(([url]) =>
       /sign-(up|in)\/email$/.test(String(url)),
@@ -87,7 +122,7 @@ describe("publishable-key client configuration", () => {
   });
 
   it("preloads a Radar Session in the browser and consumes it on the first auth request", async () => {
-    vi.stubGlobal("window", {});
+    stubBrowser();
     createRadarSession.mockResolvedValueOnce({
       radarSession: { id: "rse_preloaded" },
     });
@@ -96,7 +131,7 @@ describe("publishable-key client configuration", () => {
 
     await client.signUp.email(signup);
 
-    expect(loadStripe).toHaveBeenCalledExactlyOnceWith("pk_test_placeholder");
+    expect(Radar).toHaveBeenCalledExactlyOnceWith("pk_test_placeholder");
     expect(createRadarSession).toHaveBeenCalledOnce();
     const authCall = fetcher.mock.calls.find(([url]) =>
       String(url).endsWith("/sign-up/email"),
@@ -148,33 +183,80 @@ describe("publishable-key client configuration", () => {
   );
 
   it("can disable browser preloading", async () => {
-    vi.stubGlobal("window", {});
+    const { appendChild } = stubBrowser({ loaded: false });
     const { client } = setup({
       publishableKey: "pk_test_placeholder",
       preload: false,
     });
-    expect(loadStripe).not.toHaveBeenCalled();
+    await client.getSession();
+    expect(appendChild).not.toHaveBeenCalled();
+    expect(Radar).not.toHaveBeenCalled();
+  });
+
+  it("loads Radar.js once for concurrent clients", async () => {
+    const { appendChild, browser } = stubBrowser({ loaded: false });
+    const first = setup();
+    const second = setup({ publishableKey: "pk_test_other" });
+    expect(appendChild).toHaveBeenCalledOnce();
+    const script = appendChild.mock.calls[0]![0];
+    expect(script.src).toBe("https://js.stripe.com/endive/radar.js");
+    browser.Radar = Radar;
+    script.dispatchEvent(new Event("load"));
+
+    const clients = [first, second];
+    await Promise.all(clients.map(({ client }) => client.signUp.email(signup)));
+    expect(Radar.mock.calls).toEqual([
+      ["pk_test_placeholder"],
+      ["pk_test_other"],
+    ]);
+    for (const { fetcher } of clients) {
+      expect(
+        new Headers(fetcher.mock.calls[0]?.[1]?.headers).get(
+          "x-stripe-radar-session",
+        ),
+      ).toBe("rse_default");
+    }
+  });
+
+  it("waits for an existing Radar.js script to finish loading", async () => {
+    const { appendChild, browser, makeScript, querySelector } = stubBrowser({
+      loaded: false,
+    });
+    const script = makeScript();
+    querySelector.mockReturnValue(script);
+    const { client } = setup();
+    expect(appendChild).not.toHaveBeenCalled();
+    expect(Radar).not.toHaveBeenCalled();
+    browser.Radar = Radar;
+    script.dispatchEvent(new Event("load"));
     await client.signUp.email(signup);
     expect(createRadarSession).toHaveBeenCalledOnce();
   });
 
-  it.each(["reject", "null"])(
-    "falls back without a session after a %s load result and retries next time",
-    async (result) => {
-      const { client, fetcher } = setup();
-      if (result === "reject")
-        vi.mocked(loadStripe).mockRejectedValueOnce(
-          new Error("script blocked"),
-        );
-      else vi.mocked(loadStripe).mockResolvedValueOnce(null);
-      expect((await client.signUp.email(signup)).error).toBeNull();
+  it.each(["error", "load"])(
+    "falls back without a session when a script %s event leaves Radar unavailable and retries",
+    async (event) => {
+      const { appendChild, browser } = stubBrowser({ loaded: false });
+      const { client, fetcher } = setup({
+        publishableKey: "pk_test_placeholder",
+        preload: false,
+      });
+      const first = client.signUp.email(signup);
+      await vi.waitFor(() => expect(appendChild).toHaveBeenCalledOnce());
+      const failed = appendChild.mock.calls[0]![0];
+      failed.dispatchEvent(new Event(event));
+      expect((await first).error).toBeNull();
+      expect(failed.remove).toHaveBeenCalledOnce();
       expect(
         new Headers(fetcher.mock.calls[0]?.[1]?.headers).get(
           "x-stripe-radar-session",
         ),
       ).toBeNull();
-      expect((await client.signUp.email(signup)).error).toBeNull();
-      expect(loadStripe).toHaveBeenCalledTimes(2);
+      const retry = client.signUp.email(signup);
+      await vi.waitFor(() => expect(appendChild).toHaveBeenCalledTimes(2));
+      browser.Radar = Radar;
+      appendChild.mock.calls[1]![0].dispatchEvent(new Event("load"));
+      expect((await retry).error).toBeNull();
       expect(
         new Headers(fetcher.mock.calls[1]?.[1]?.headers).get(
           "x-stripe-radar-session",
@@ -183,7 +265,8 @@ describe("publishable-key client configuration", () => {
     },
   );
 
-  it("continues without a session when Stripe cannot create one", async () => {
+  it("continues without a session when Radar.js cannot create one", async () => {
+    stubBrowser();
     const { client, fetcher } = setup();
     createRadarSession.mockResolvedValueOnce({
       error: { message: "collection failed" },
@@ -196,12 +279,18 @@ describe("publishable-key client configuration", () => {
     ).toBeNull();
   });
 
-  it("never loads Stripe when a custom collector is provided", async () => {
-    const { client } = setup({
+  it("never loads Radar.js when a custom collector is provided", async () => {
+    const { appendChild } = stubBrowser({ loaded: false });
+    const { client, fetcher } = setup({
       createRadarSession: async () => "rse_mock",
     });
     await client.signUp.email(signup);
-    expect(loadStripe).not.toHaveBeenCalled();
+    expect(appendChild).not.toHaveBeenCalled();
+    expect(
+      new Headers(fetcher.mock.calls[0]?.[1]?.headers).get(
+        "x-stripe-radar-session",
+      ),
+    ).toBe("rse_mock");
   });
 
   it.each(["", "sk_test_wrong"])(
