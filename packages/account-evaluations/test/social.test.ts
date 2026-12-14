@@ -7,6 +7,7 @@ import {
   getIP,
   getOAuthState,
 } from "better-auth/api";
+import { oAuthProxy, oneTap } from "better-auth/plugins";
 import {
   accountEvaluations,
   type AccountEvaluationsClient,
@@ -22,6 +23,22 @@ vi.mock("better-auth/api", async (importOriginal) => {
     getIP: vi.fn(api.getIP),
   };
 });
+
+vi.mock(
+  import("@better-auth/core/social-providers"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    verifyGoogleIdToken: async ({ token }: { token: string }) =>
+      token === "valid-token"
+        ? {
+            sub: "social-user",
+            email: "social@example.com",
+            email_verified: true,
+            name: "Social User",
+          }
+        : null,
+  }),
+);
 
 afterEach(() => {
   vi.mocked(addOAuthServerContext).mockReset();
@@ -100,6 +117,7 @@ async function setup(
     ...authOptions,
     plugins: [
       accountEvaluations({ client, ...config } as AccountEvaluationsConfig),
+      ...(authOptions.plugins ?? []),
     ],
   });
   // Stub only the provider's network boundary. Requests still traverse Better
@@ -181,6 +199,100 @@ async function setup(
     },
   };
 }
+
+const socialFlows = [
+  {
+    name: "Google One Tap",
+    plugin: oneTap(),
+    signIn: (app: Awaited<ReturnType<typeof setup>>) =>
+      app.request(
+        "/one-tap/callback",
+        { idToken: "valid-token" },
+        { "x-stripe-radar-session": "rse_start" },
+      ),
+    successStatus: 200,
+    blockedStatus: 403,
+  },
+  ...["/callback/google/oauth-proxy", "/oauth-proxy-callback"].map((path) => ({
+    name: `OAuth Proxy (${path})`,
+    plugin: oAuthProxy({
+      currentURL: baseURL,
+      productionURL: "https://auth.example.com",
+    }),
+    signIn: async (app: Awaited<ReturnType<typeof setup>>) => {
+      const redirect = await app.complete(await app.start());
+      expect(redirect.status).toBe(302);
+      const url = new URL(redirect.headers.get("location")!);
+      expect(url.pathname).toBe("/api/auth/callback/google/oauth-proxy");
+      url.pathname = `/api/auth${path}`;
+      return app.auth.handler(new Request(url));
+    },
+    successStatus: 302,
+    blockedStatus: 302,
+  })),
+];
+
+describe.each(socialFlows)(
+  "$name",
+  ({ plugin, signIn, successStatus, blockedStatus }) => {
+    it("evaluates and reports allowed registration and login", async () => {
+      const app = await setup(
+        { resolveCustomer: async () => "cus_social" },
+        { plugins: [plugin] },
+      );
+      for (const activity of ["registration", "login"] as const) {
+        app.client.evaluate.mockClear();
+        app.client.reportDecision.mockClear();
+        const response = await signIn(app);
+        expect(response.status).toBe(successStatus);
+        expect(response.headers.get("set-cookie")).toContain("session_token");
+        expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
+          customerId: "cus_social",
+          activity,
+          clientDetails: { radar_session: "rse_start" },
+        });
+        expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ activity, status: "allowed" }),
+        );
+      }
+      expect(app.db.user).toHaveLength(1);
+      expect(app.db.session).toHaveLength(2);
+    });
+
+    it.each(["registration", "login"] as const)(
+      "blocks a high-risk %s before creating a user or session",
+      async (activity) => {
+        const app = await setup(
+          { resolveCustomer: async () => "cus_social" },
+          { plugins: [plugin] },
+        );
+        const existing = activity === "login" ? 1 : 0;
+        if (existing) {
+          const response = await signIn(app);
+          expect(response.headers.get("set-cookie")).toContain("session_token");
+          app.client.evaluate.mockClear();
+          app.client.reportDecision.mockClear();
+        }
+        app.setScore(80);
+        const response = await signIn(app);
+        expect(response.status).toBe(blockedStatus);
+        expect(response.headers.get("set-cookie") ?? "").not.toContain(
+          "session_token",
+        );
+        expect(app.db.user).toHaveLength(existing);
+        expect(app.db.session).toHaveLength(existing);
+        expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
+          customerId: "cus_social",
+          activity,
+          clientDetails: { radar_session: "rse_start" },
+        });
+        expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ activity, status: "blocked" }),
+        );
+      },
+    );
+  },
+);
 
 describe.each(["database", "cookie"] as const)(
   "social redirects with %s state",
