@@ -83,6 +83,21 @@ describe("publishable-key client configuration", () => {
     }
   });
 
+  it("attaches a Radar Session to the Google One Tap POST", async () => {
+    stubBrowser();
+    const { client, fetcher } = setup();
+    await client.$fetch("/one-tap/callback", {
+      method: "POST",
+      body: { idToken: "test-token" },
+    });
+    expect(createRadarSession).toHaveBeenCalledOnce();
+    expect(
+      new Headers(fetcher.mock.calls[0]?.[1]?.headers).get(
+        "x-stripe-radar-session",
+      ),
+    ).toBe("rse_default");
+  });
+
   it("skips collection during SSR and forwards protected requests", async () => {
     const { client, fetcher } = setup();
     expect((await client.signUp.email(signup)).error).toBeNull();
