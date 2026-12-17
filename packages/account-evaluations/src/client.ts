@@ -6,6 +6,23 @@ export { RADAR_SESSION_HEADER } from "./shared.js";
 
 const RADAR_SCRIPT_URL = "https://js.stripe.com/endive/radar.js";
 
+function isCollectionDestination(url: URL | string, baseURL?: string) {
+  if (!baseURL) return false;
+  try {
+    const origin = globalThis.location?.origin;
+    const base = new URL(baseURL, origin);
+    const target = new URL(url, origin);
+    const prefix = base.pathname.replace(/\/$/, "");
+    return (
+      target.origin === base.origin &&
+      browserCollectionPaths.some((path) => target.pathname === prefix + path)
+    );
+  } catch {
+    // A relative URL without a browser origin has no known destination.
+    return false;
+  }
+}
+
 type RadarFactory = (publishableKey: string) => {
   createRadarSession(): Promise<{
     radarSession?: { id: string };
@@ -137,10 +154,9 @@ export function accountEvaluationsClient(
         name: "Account Evaluations Radar Session",
         hooks: {
           async onRequest(ctx) {
-            const pathname = new URL(ctx.url, "http://localhost").pathname;
             if (
-              !browserCollectionPaths.some((path) => pathname.endsWith(path)) ||
-              ctx.method.toUpperCase() !== "POST"
+              ctx.method.toUpperCase() !== "POST" ||
+              !isCollectionDestination(ctx.url, ctx.baseURL)
             )
               return;
             // Discard caller tokens to avoid reuse.
@@ -150,6 +166,12 @@ export function accountEvaluationsClient(
               const pending = preloadedSession ?? collectRadarSession();
               preloadedSession = undefined;
               headers.set(RADAR_SESSION_HEADER, await pending);
+              // Fetch may forward custom headers when following an HTTP redirect.
+              return {
+                ...ctx,
+                headers,
+                redirect: ctx.redirect === "manual" ? "manual" : "error",
+              };
             } catch {
               // The server derives sessionless details from the request.
             }

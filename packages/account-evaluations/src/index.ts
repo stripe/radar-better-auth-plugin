@@ -10,8 +10,7 @@ import {
 import {
   RADAR_SESSION_HEADER,
   isProtectedPath,
-  isOAuthCallback,
-  isTwoFactorVerification,
+  isSocialCallback,
 } from "./shared.js";
 import {
   createStripeAccountEvaluationsClient,
@@ -72,7 +71,6 @@ type PendingEvaluation = { evaluation: Evaluation; report: DecisionReport };
 class RequestState {
   pending?: PendingEvaluation;
   registration = false;
-  userCreated = false;
 }
 type StateContext = { accountEvaluationsState?: RequestState };
 
@@ -198,7 +196,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
   async function evaluationDeviceDetails(
     ctx: GenericEndpointContext,
   ): Promise<ClientDetails> {
-    if (!isOAuthCallback(ctx.path)) return deviceDetailsFromRequest(ctx);
+    if (!isSocialCallback(ctx.path)) return deviceDetailsFromRequest(ctx);
 
     // Our goal is to recover the device details from the initial before hook.
     const saved = (await getOAuthState())?.serverContext
@@ -328,24 +326,12 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
                   }
                   await evaluate(user, "registration", ctx);
                 },
-                async after(_user, ctx) {
-                  const state = (ctx?.context as StateContext | undefined)
-                    ?.accountEvaluationsState;
-                  if (state?.registration) state.userCreated = true;
-                },
               },
             },
             session: {
               create: {
                 async before(session, ctx) {
                   if (!ctx || !isProtectedPath(ctx.path)) return;
-                  // Enrollment can issue a replacement session for the same user.
-                  if (
-                    (isTwoFactorVerification(ctx.path) ||
-                      ctx.path === "/passkey/verify-registration") &&
-                    ctx.context.session?.user.id === session.userId
-                  )
-                    return;
                   let user;
                   try {
                     if (requestState(ctx).registration) return;
@@ -370,20 +356,15 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
     hooks: {
       before: [
         {
-          matcher: (ctx) =>
-            isProtectedPath(ctx.path) || ctx.path === "/sign-in/sso",
+          matcher: (ctx) => isProtectedPath(ctx.path),
           handler: createAuthMiddleware(async (ctx) => {
             try {
               // Initialize the request state for all protected paths
               (ctx.context as StateContext).accountEvaluationsState =
                 new RequestState();
 
-              // OIDC SSO and redirect-based social sign-in use Better Auth's OAuth state.
-              if (
-                ctx.path !== "/sign-in/sso" &&
-                (ctx.path !== "/sign-in/social" || ctx.body?.idToken)
-              )
-                return;
+              // Only redirect-based social sign-in needs to preserve evidence.
+              if (ctx.path !== "/sign-in/social" || ctx.body?.idToken) return;
 
               let device;
               try {
@@ -410,14 +391,13 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
               if (!pending) return;
               state.pending = undefined;
               const result = ctx.context.returned;
-              // Successful logins can return JSON, a token, or a redirect.
-              // Some registrations return only a credential and issue no session.
-              // The two-factor plugin clears newSession while a challenge is pending.
+              // Verification links and OAuth callbacks can complete with a redirect.
+              // JSON signups may succeed without creating a session.
               const completed = isAPIError(result)
-                ? result.statusCode >= 300 &&
-                  result.statusCode < 400 &&
-                  !!ctx.context.newSession
-                : !!ctx.context.newSession || state.userCreated;
+                ? result.statusCode === 302 && !!ctx.context.newSession
+                : isRecord(result) &&
+                  "user" in result &&
+                  (state.registration || !!ctx.context.newSession);
               if (completed) {
                 await report(pending, ctx);
               }

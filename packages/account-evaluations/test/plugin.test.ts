@@ -3,7 +3,6 @@ import { createAuthClient } from "better-auth/client";
 import { APIError } from "better-auth/api";
 import Stripe from "stripe";
 import { accountEvaluationsClient } from "../src/client.js";
-
 import { password, setup } from "./setup.js";
 
 describe("Better Auth integration", () => {

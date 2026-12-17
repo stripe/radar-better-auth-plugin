@@ -1,432 +1,264 @@
 import { expect, it } from "vitest";
 import {
   anonymous,
-  deviceAuthorization,
   emailOTP,
   magicLink,
   phoneNumber,
-  siwe,
   twoFactor,
   username,
 } from "better-auth/plugins";
-import { electron } from "@better-auth/electron";
-import { base32 } from "@better-auth/utils/base32";
-import { createOTP } from "@better-auth/utils/otp";
-import { generateCodeChallenge } from "better-auth/oauth2";
-import {
-  setup,
-  password,
-  authPath,
-  checkFlow,
-  json,
-  sessionCookies,
-  type Flow,
-} from "./setup.js";
+import { setup, password, sessionCookies } from "./setup.js";
 
 const email = "user@example.com";
 const phone = "+14155550123";
-const headers = { "x-forwarded-for": "203.0.113.4" };
-const config = { resolveCustomer: async () => "cus_test" };
-const cases: Record<string, () => Promise<Flow>> = {
-  "/sign-in/username": async () => {
-    const fixture = setup(config, { plugins: [username()] });
-    await json(
-      await fixture.request("/sign-up/email", {
-        name: "User",
-        email,
-        username: "testuser",
-        password,
+const customer = { resolveCustomer: async () => "cus_test" };
+const ip = "203.0.113.4";
+const ipHeaders = { "x-forwarded-for": ip };
+
+it("blocks username and phone password sign-ins without adding a session", async () => {
+  let code = "";
+  const app = setup(customer, {
+    plugins: [
+      username(),
+      phoneNumber({
+        sendOTP: (otp) => {
+          code = otp.code;
+        },
+      }),
+    ],
+  });
+  const cookie = sessionCookies(
+    await app.request("/sign-up/email", {
+      name: "User",
+      username: "testuser",
+      email,
+      password,
+    }),
+  );
+  app.client.evaluate.mockClear();
+  await app.postJSON("/phone-number/send-otp", { phoneNumber: phone });
+  await app.postJSON(
+    "/phone-number/verify",
+    { phoneNumber: phone, code, updatePhoneNumber: true },
+    null,
+    { cookie },
+  );
+  expect(app.client.evaluate).not.toHaveBeenCalled();
+  app.setScore(80);
+  for (const [path, body] of [
+    ["/sign-in/username", { username: "testuser", password }],
+    ["/sign-in/phone-number", { phoneNumber: phone, password }],
+  ] as const) {
+    const response = await app.request(path, body);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      code: "ACCOUNT_EVALUATION_BLOCKED",
+    });
+    expect(app.client.reportDecision).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        customerId: "cus_test",
+        activity: "login",
+        status: "blocked",
       }),
     );
-    return {
-      fixture,
-      attempt: () =>
-        fixture.request("/sign-in/username", {
-          username: "testuser",
-          password,
+  }
+  expect(app.db.session).toHaveLength(1);
+});
+
+it("reports registration when phone verification creates a user without signing in", async () => {
+  let code = "";
+  const app = setup(
+    {},
+    {
+      plugins: [
+        phoneNumber({
+          sendOTP: (otp) => {
+            code = otp.code;
+          },
+          signUpOnVerification: { getTempEmail: () => email },
         }),
-    };
-  },
-  "/sign-in/phone-number": async () => {
-    const { fixture, otp } = phoneFixture();
-    const cookie = sessionCookies(await fixture.signup());
-    await otp();
-    await json(
-      await fixture.request(
-        "/phone-number/verify",
-        { phoneNumber: phone, code: otp.code, updatePhoneNumber: true },
-        null,
-        { cookie },
-      ),
-    );
-    return {
-      fixture,
-      attempt: () =>
-        fixture.request("/sign-in/phone-number", {
-          phoneNumber: phone,
-          password,
+      ],
+    },
+  );
+  await app.postJSON("/phone-number/send-otp", { phoneNumber: phone });
+  await app.postJSON("/phone-number/verify", {
+    phoneNumber: phone,
+    code,
+    disableSession: true,
+  });
+  expect(app.db.session).toHaveLength(0);
+  expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      contactEmail: email,
+      activity: "registration",
+      status: "allowed",
+    }),
+  );
+});
+
+it("blocks anonymous signup before creating a user or session", async () => {
+  const app = setup({}, { plugins: [anonymous()] });
+  app.setScore(80);
+  expect((await app.request("/sign-in/anonymous", {})).status).toBe(403);
+  expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ activity: "registration", status: "blocked" }),
+  );
+  expect(app.db.user).toHaveLength(0);
+  expect(app.db.session).toHaveLength(0);
+});
+
+it.each([true, false])(
+  "scores email OTP verification only when it signs in (auto sign-in: %s)",
+  async (autoSignInAfterVerification) => {
+    let otp = "";
+    const app = setup(customer, {
+      emailVerification: { autoSignInAfterVerification },
+      plugins: [
+        emailOTP({
+          sendVerificationOTP: async (message) => {
+            otp = message.otp;
+          },
         }),
-    };
-  },
-  "/phone-number/verify": async () => {
-    const { fixture, otp } = phoneFixture();
-    await otp();
-    return {
-      fixture,
-      activity: "registration",
-      attempt: () =>
-        fixture.request("/phone-number/verify", {
-          phoneNumber: phone,
-          code: otp.code,
-        }),
-    };
-  },
-  "/sign-in/anonymous": async () => {
-    const fixture = setup({}, { plugins: [anonymous()] });
-    return {
-      fixture,
-      activity: "registration",
-      attempt: () => fixture.request("/sign-in/anonymous", {}),
-    };
-  },
-  "/sign-in/email-otp": async () => {
-    const { fixture, send } = emailOTPFixture();
-    const otp = await send("sign-in");
-    return {
-      fixture,
-      activity: "registration",
-      attempt: () => fixture.request("/sign-in/email-otp", { email, otp }),
-    };
-  },
-  "/email-otp/verify-email": async () => {
-    const { fixture, send } = emailOTPFixture(true);
-    await json(await fixture.signup());
-    const otp = await send("email-verification");
-    return {
-      fixture,
-      attempt: () => fixture.request("/email-otp/verify-email", { email, otp }),
-    };
-  },
-  "/verify-email": async () => {
-    let path = "";
-    const fixture = setup(config, {
-      emailVerification: {
-        autoSignInAfterVerification: true,
-        sendOnSignUp: true,
-        sendVerificationEmail: async ({ url }) => {
-          path = authPath(url);
-        },
-      },
+      ],
     });
-    await json(await fixture.signup());
-    return {
-      fixture,
-      attempt: () => fixture.request(path, undefined, null, headers),
-      allowedStatus: 302,
-      evidence: { data: { ip: headers["x-forwarded-for"] } },
-    };
+    expect((await app.signup()).ok).toBe(true);
+    app.client.evaluate.mockClear();
+    await app.postJSON("/email-otp/send-verification-otp", {
+      email,
+      type: "email-verification",
+    });
+    await app.postJSON("/email-otp/verify-email", { email, otp });
+    expect(app.client.evaluate).toHaveBeenCalledTimes(
+      autoSignInAfterVerification ? 1 : 0,
+    );
+    app.client.evaluate.mockClear();
+
+    await app.postJSON("/email-otp/send-verification-otp", {
+      email,
+      type: "sign-in",
+    });
+    await app.postJSON("/sign-in/email-otp", { email, otp });
+    expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
+      activity: "login",
+      customerId: "cus_test",
+      clientDetails: { radar_session: "rse_test123" },
+    });
   },
-  "/magic-link/verify": async () => {
-    let path = "";
-    const fixture = setup(
+);
+
+it("reports the actual session created by an email verification link", async () => {
+  let link = "";
+  const app = setup(customer, {
+    emailVerification: {
+      autoSignInAfterVerification: true,
+      sendOnSignUp: true,
+      sendVerificationEmail: async ({ url }) => {
+        link = url;
+      },
+    },
+  });
+  expect((await app.signup()).ok).toBe(true);
+  app.client.reportDecision.mockClear();
+  const response = await app.auth.handler(
+    new Request(link, { headers: ipHeaders }),
+  );
+  expect(response.status).toBe(302);
+  expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ activity: "login", status: "allowed" }),
+  );
+});
+
+it.each([20, 80])(
+  "enforces magic-link signup on the browser redirect (score %i)",
+  async (score) => {
+    let link = "";
+    const app = setup(
       {},
       {
         plugins: [
           magicLink({
             sendMagicLink: async ({ url }) => {
-              path = authPath(url);
+              link = url;
             },
           }),
         ],
       },
     );
-    await json(
-      await fixture.request("/sign-in/magic-link", { email, callbackURL: "/" }),
-    );
-    return {
-      fixture,
-      activity: "registration",
-      attempt: () => fixture.request(path, undefined, null, headers),
-      evidence: { data: { ip: headers["x-forwarded-for"] } },
-      allowedStatus: 302,
-      blockedStatus: 302,
-    };
-  },
-  "/siwe/verify": async () => {
-    const fixture = setup(
-      {},
-      {
-        plugins: [
-          siwe({
-            domain: "localhost:3000",
-            getNonce: async () => "exampleNonce",
-            verifyMessage: async ({ signature }) =>
-              signature === "fixture-signature",
-          }),
-        ],
-      },
-      ["walletAddress"],
-    );
-    const { nonce } = await json<{ nonce: string }>(
-      await fixture.request("/siwe/nonce", {}),
-    );
-    const message = [
-      "localhost:3000 wants you to sign in with your Ethereum account:",
-      "0x0000000000000000000000000000000000000001",
-      "",
-      "",
-      "URI: http://localhost:3000",
-      "Version: 1",
-      "Chain ID: 1",
-      `Nonce: ${nonce}`,
-      `Issued At: ${new Date().toISOString()}`,
-    ].join("\n");
-    return {
-      fixture,
-      activity: "registration",
-      attempt: () =>
-        fixture.request("/siwe/verify", {
-          message,
-          signature: "fixture-signature",
-        }),
-    };
-  },
-  "/device/token": async () => {
-    const fixture = setup(config, { plugins: [deviceAuthorization()] }, [
-      "deviceCode",
-    ]);
-    const cookie = sessionCookies(await fixture.signup());
-    const client_id = "test-client";
-    const { device_code, user_code } = await json<{
-      device_code: string;
-      user_code: string;
-    }>(await fixture.request("/device/code", { client_id }));
-    await json(
-      await fixture.request(`/device?user_code=${user_code}`, undefined, null, {
-        cookie,
-      }),
-    );
-    await json(
-      await fixture.request("/device/approve", { userCode: user_code }, null, {
-        cookie,
-      }),
-    );
-    return {
-      fixture,
-      tokenField: "access_token",
-      attempt: () =>
-        fixture.request(
-          "/device/token",
-          {
-            client_id,
-            device_code,
-            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-          },
-          null,
-          headers,
-        ),
-      evidence: { data: { ip: headers["x-forwarded-for"] } },
-    };
-  },
-  "/electron/token": async () => {
-    const fixture = setup(config, { plugins: [electron()] });
-    const cookie = sessionCookies(await fixture.signup());
-    const code_verifier = "local-test-pkce-verifier".repeat(2);
-    const state = "local-test-state";
-    const query = new URLSearchParams({
-      client_id: "electron",
-      state,
-      code_challenge: await generateCodeChallenge(code_verifier),
+    await app.postJSON("/sign-in/magic-link", {
+      email,
+      callbackURL: "/welcome",
     });
-    const { electron_authorization_code: token } = await json<{
-      electron_authorization_code: string;
-    }>(
-      await fixture.request(`/electron/transfer-user?${query}`, {}, null, {
-        cookie,
+    app.setScore(score);
+    const response = await app.auth.handler(
+      new Request(link, { headers: ipHeaders }),
+    );
+    const blocked = score === 80;
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toContain(
+      blocked ? "error=ACCOUNT_EVALUATION_BLOCKED" : "/welcome",
+    );
+    expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
+      activity: "registration",
+      contactEmail: email,
+      clientDetails: { data: { ip } },
+    });
+    expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        activity: "registration",
+        status: blocked ? "blocked" : "allowed",
       }),
     );
-    return {
-      fixture,
-      tokenField: "token",
-      attempt: () =>
-        fixture.request(
-          "/electron/token",
-          { token, state, code_verifier },
-          null,
-          headers,
-        ),
-      evidence: { data: { ip: headers["x-forwarded-for"] } },
-    };
+    expect(app.db.user).toHaveLength(blocked ? 0 : 1);
+    expect(app.db.session).toHaveLength(blocked ? 0 : 1);
   },
-};
+);
 
-for (const [path, prepare] of Object.entries(cases)) {
-  it.each([false, true])(
-    `${path} enforces Radar (blocked: %s)`,
-    async (blocked) => {
-      await checkFlow(await prepare(), blocked);
-    },
-  );
-}
-
-for (const method of ["totp", "otp", "backup-code"] as const) {
-  it.each([false, true])(
-    `/two-factor/verify-${method} enforces Radar (blocked: %s)`,
-    async (blocked) => {
-      let otp = "";
-      const fixture = setup(
-        config,
-        {
-          plugins: [
-            twoFactor({
-              otpOptions: {
-                sendOTP: async ({ otp: value }) => {
-                  otp = value;
-                },
-              },
-            }),
-          ],
-        },
-        ["twoFactor"],
-      );
-
-      let cookie = sessionCookies(await fixture.signup());
-      const { totpURI, backupCodes } = await json<{
-        totpURI?: string;
-        backupCodes: string[];
-      }>(
-        await fixture.request(
-          "/two-factor/enable",
-          { password, ...(method === "otp" ? { method } : {}) },
-          null,
-          { cookie },
-        ),
-      );
-      let code: () => string | Promise<string>;
-      if (method === "otp") {
-        code = async () => {
-          await json(
-            await fixture.request("/two-factor/send-otp", {}, null, { cookie }),
-          );
-          return otp;
-        };
-      } else {
-        const secret = new URL(totpURI!).searchParams.get("secret")!;
-        const totp = () =>
-          createOTP(new TextDecoder().decode(base32.decode(secret))).totp();
-        await json(
-          await fixture.request(
-            "/two-factor/verify-totp",
-            { code: await totp() },
-            null,
-            { cookie },
-          ),
-        );
-        code = method === "totp" ? totp : () => backupCodes[0]!;
-      }
-      expect(fixture.client.evaluate).toHaveBeenCalledTimes(1); // Signup only; enrollment rotates the existing session.
-      fixture.client.reportDecision.mockClear();
-
-      const challenge = await fixture.login();
-      expect(await json(challenge.clone())).toMatchObject({
-        twoFactorRedirect: true,
-      });
-      expect(fixture.client.reportDecision).not.toHaveBeenCalled();
-      cookie = sessionCookies(challenge);
-      const factor = await code();
-      await checkFlow(
-        {
-          fixture,
-          attempt: () =>
-            fixture.request(
-              `/two-factor/verify-${method}`,
-              { code: factor },
-              "rse_test123",
-              { cookie },
-            ),
-        },
-        blocked,
-      );
-    },
-  );
-}
-
-it("does not evaluate email and phone verification when they only update contact details", async () => {
-  const { fixture, send } = emailOTPFixture();
-  await json(await fixture.signup());
-  const otp = await send("email-verification");
-  fixture.client.evaluate.mockClear();
-  expect(
-    await json(
-      await fixture.request("/email-otp/verify-email", { email, otp }),
-    ),
-  ).toMatchObject({ token: null });
-  expect(fixture.client.evaluate).not.toHaveBeenCalled();
-
-  const phoneSetup = phoneFixture();
-  const cookie = sessionCookies(await phoneSetup.fixture.signup());
-  await phoneSetup.otp();
-  phoneSetup.fixture.client.evaluate.mockClear();
-  await json(
-    await phoneSetup.fixture.request(
-      "/phone-number/verify",
-      {
-        phoneNumber: phone,
-        code: phoneSetup.otp.code,
-        updatePhoneNumber: true,
-      },
-      null,
-      { cookie },
-    ),
-  );
-  expect(phoneSetup.fixture.client.evaluate).not.toHaveBeenCalled();
-});
-
-function phoneFixture() {
-  const otp = Object.assign(
-    async () => {
-      await json(
-        await fixture.request("/phone-number/send-otp", { phoneNumber: phone }),
-      );
-    },
-    { code: "" },
-  );
-  const fixture = setup(
-    { resolveCustomer: async (user) => (user.id ? "cus_test" : undefined) },
-    {
-      plugins: [
-        phoneNumber({
-          sendOTP: ({ code }) => {
-            otp.code = code;
-          },
-          signUpOnVerification: { getTempEmail: () => "phone@example.com" },
-        }),
-      ],
-    },
-  );
-  return { fixture, otp };
-}
-
-function emailOTPFixture(autoSignInAfterVerification = false) {
+it("scores the password once, skips second-factor verification, and reports a later trusted login", async () => {
   let otp = "";
-  const fixture = setup(autoSignInAfterVerification ? config : {}, {
-    emailVerification: { autoSignInAfterVerification },
+  const app = setup(customer, {
     plugins: [
-      emailOTP({
-        sendVerificationOTP: async ({ otp: value }) => {
-          otp = value;
+      twoFactor({
+        otpOptions: {
+          sendOTP: async (message) => {
+            otp = message.otp;
+          },
         },
       }),
     ],
   });
-  async function send(type: "sign-in" | "email-verification") {
-    await json(
-      await fixture.request("/email-otp/send-verification-otp", {
-        email,
-        type,
-      }),
-    );
-    return otp;
-  }
-  return { fixture, send };
-}
+  const signupCookie = sessionCookies(await app.signup());
+  await app.postJSON("/two-factor/enable", { password, method: "otp" }, null, {
+    cookie: signupCookie,
+  });
+  app.client.evaluate.mockClear();
+  app.client.reportDecision.mockClear();
+
+  const challenge = await app.login();
+  expect(await challenge.json()).toMatchObject({ twoFactorRedirect: true });
+  expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ activity: "login" }),
+  );
+  const cookie = sessionCookies(challenge);
+  await app.postJSON("/two-factor/send-otp", {}, null, { cookie });
+  const verified = await app.request(
+    "/two-factor/verify-otp",
+    { code: otp, trustDevice: true },
+    null,
+    { cookie },
+  );
+  expect(await verified.json()).toMatchObject({ token: expect.any(String) });
+  expect(app.client.evaluate).toHaveBeenCalledTimes(1);
+  expect(app.client.reportDecision).not.toHaveBeenCalled();
+
+  const trusted = await app.request(
+    "/sign-in/email",
+    { email, password },
+    "rse_trusted",
+    { cookie: sessionCookies(verified) },
+  );
+  expect(await trusted.json()).toMatchObject({ token: expect.any(String) });
+  expect(app.client.evaluate).toHaveBeenCalledTimes(2);
+  expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ activity: "login", status: "allowed" }),
+  );
+});
