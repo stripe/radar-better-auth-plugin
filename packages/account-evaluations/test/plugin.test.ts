@@ -1,95 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { betterAuth, type BetterAuthOptions } from "better-auth";
-import { memoryAdapter } from "better-auth/adapters/memory";
 import { createAuthClient } from "better-auth/client";
 import { APIError } from "better-auth/api";
 import Stripe from "stripe";
-import {
-  accountEvaluations,
-  type AccountEvaluationsConfig,
-  type AccountEvaluationsClient,
-} from "../src/index.js";
 import { accountEvaluationsClient } from "../src/client.js";
-
-const password = "correct-horse-battery-staple";
-
-function setup(
-  config: Partial<AccountEvaluationsConfig> = {},
-  authOptions: Partial<BetterAuthOptions> = {},
-) {
-  const db: Record<string, Array<Record<string, unknown>>> = {
-    user: [],
-    session: [],
-    account: [],
-    verification: [],
-  };
-  let score = 20;
-  const client = {
-    evaluate: vi
-      .fn<AccountEvaluationsClient["evaluate"]>()
-      .mockImplementation(async ({ activity }) => ({
-        id: "acctevl_test123",
-        signal:
-          activity === "registration"
-            ? "user_multi_accounting"
-            : "user_account_sharing",
-        score,
-        riskLevel:
-          score >= 75 ? "highest" : score >= 65 ? "elevated" : "normal",
-      })),
-    reportDecision: vi
-      .fn<AccountEvaluationsClient["reportDecision"]>()
-      .mockResolvedValue(undefined),
-  };
-  const auth = betterAuth({
-    baseURL: "http://localhost:3000",
-    secret: "test-only-secret-with-at-least-32-characters",
-    database: memoryAdapter(db),
-    emailAndPassword: { enabled: true },
-    logger: { disabled: true },
-    ...authOptions,
-    plugins: [
-      ...(authOptions.plugins ?? []),
-      accountEvaluations({ client, ...config } as AccountEvaluationsConfig),
-    ],
-  });
-  async function request(
-    path: string,
-    body: object,
-    radar: string | null = "rse_test123",
-    additionalHeaders: Record<string, string> = {},
-  ) {
-    return auth.handler(
-      new Request(`http://localhost:3000/api/auth${path}`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          origin: "http://localhost:3000",
-          ...(radar !== null ? { "x-stripe-radar-session": radar } : {}),
-          ...additionalHeaders,
-        },
-        body: JSON.stringify(body),
-      }),
-    );
-  }
-  const signup = (
-    email = "user@example.com",
-    radar: string | null = "rse_test123",
-  ) => request("/sign-up/email", { name: "Test User", email, password }, radar);
-  const login = (pw = password) =>
-    request("/sign-in/email", { email: "user@example.com", password: pw });
-  return {
-    auth,
-    db,
-    client,
-    request,
-    signup,
-    login,
-    setScore: (value: number) => {
-      score = value;
-    },
-  };
-}
+import { password, setup } from "./setup.js";
 
 describe("Better Auth integration", () => {
   describe.each([undefined, "open", "closed"] as const)(

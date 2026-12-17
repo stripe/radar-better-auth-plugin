@@ -42,12 +42,14 @@ function setup(
   options: AccountEvaluationsClientOptions = {
     publishableKey: "pk_test_placeholder",
   },
+  basePath?: string,
 ) {
   const fetcher = vi
     .fn<typeof fetch>()
     .mockImplementation(async () => Response.json({ ok: true }));
   const client = createAuthClient({
     baseURL: "http://localhost:3000",
+    basePath,
     fetchOptions: { customFetchImpl: fetcher },
     plugins: [accountEvaluationsClient(options)],
   });
@@ -96,6 +98,29 @@ describe("publishable-key client configuration", () => {
         "x-stripe-radar-session",
       ),
     ).toBe("rse_default");
+  });
+
+  it("sends device evidence only to protected POSTs under the auth base URL", async () => {
+    const collect = vi.fn(async () => "rse_scoped");
+    const { client, fetcher } = setup(
+      { createRadarSession: collect, preload: false },
+      "/custom/auth",
+    );
+    for (const path of [
+      "https://other.example/custom/auth/sign-in/email-otp",
+      "http://localhost:3000/other/sign-in/email-otp",
+      "/two-factor/verify-otp",
+      "/sign-in/email-otp",
+    ]) {
+      await client.$fetch(path, { method: "POST" });
+    }
+    expect(collect).toHaveBeenCalledOnce();
+    expect(
+      fetcher.mock.calls.map(([, init]) =>
+        new Headers(init?.headers).get("x-stripe-radar-session"),
+      ),
+    ).toEqual([null, null, null, "rse_scoped"]);
+    expect(fetcher.mock.calls.at(-1)?.[1]?.redirect).toBe("error");
   });
 
   it("skips collection during SSR and forwards protected requests", async () => {

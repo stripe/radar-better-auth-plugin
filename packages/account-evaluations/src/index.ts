@@ -391,13 +391,14 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
               if (!pending) return;
               state.pending = undefined;
               const result = ctx.context.returned;
-              // Report allowed only after auth succeeds.
-              const authenticated = isSocialCallback(ctx.path)
-                ? ctx.context.newSession &&
-                  isAPIError(result) &&
-                  result.statusCode === 302
-                : isRecord(result) && "user" in result && !isAPIError(result);
-              if (authenticated) {
+              // Verification links and OAuth callbacks can complete with a redirect.
+              // JSON signups may succeed without creating a session.
+              const completed = isAPIError(result)
+                ? result.statusCode === 302 && !!ctx.context.newSession
+                : isRecord(result) &&
+                  "user" in result &&
+                  (state.registration || !!ctx.context.newSession);
+              if (completed) {
                 await report(pending, ctx);
               }
             } catch (error) {

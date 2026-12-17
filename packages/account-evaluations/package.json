@@ -1,7 +1,7 @@
 {
   "name": "@stripe/radar-better-auth",
   "version": "0.1.6",
-  "description": "Stripe v2 Account Evaluations for Better Auth email/password and social authentication",
+  "description": "Stripe v2 Account Evaluations for Better Auth signup and sign-in flows",
   "license": "MIT",
   "repository": {
     "type": "git",
