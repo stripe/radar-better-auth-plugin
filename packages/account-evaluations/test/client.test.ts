@@ -98,6 +98,56 @@ describe("publishable-key client configuration", () => {
     ).toBe("rse_default");
   });
 
+  it.each([
+    "/sign-in/username",
+    "/sign-in/phone-number",
+    "/sign-in/anonymous",
+    "/sign-in/email-otp",
+    "/phone-number/verify",
+    "/email-otp/verify-email",
+    "/siwe/verify",
+    "/passkey/verify-registration",
+    "/passkey/verify-authentication",
+    "/two-factor/verify-totp",
+    "/two-factor/verify-otp",
+    "/two-factor/verify-backup-code",
+    "/sign-in/sso",
+  ])("attaches a Radar Session to POST %s", async (path) => {
+    stubBrowser();
+    const { client, fetcher } = setup({
+      publishableKey: "pk_test_placeholder",
+      preload: false,
+    });
+    await client.$fetch(path, { method: "POST", body: {} });
+    expect(createRadarSession).toHaveBeenCalledOnce();
+    expect(
+      new Headers(fetcher.mock.calls[0]?.[1]?.headers).get(
+        "x-stripe-radar-session",
+      ),
+    ).toBe("rse_default");
+  });
+
+  it.each([
+    ["POST", "/sign-in/magic-link"],
+    ["POST", "/device/code"],
+    ["GET", "/magic-link/verify"],
+    ["GET", "/verify-email"],
+    ["GET", "/sso/callback/test-idp"],
+  ])("skips collection for %s %s", async (method, path) => {
+    stubBrowser();
+    const { client, fetcher } = setup({
+      publishableKey: "pk_test_placeholder",
+      preload: false,
+    });
+    await client.$fetch(path, { method });
+    expect(createRadarSession).not.toHaveBeenCalled();
+    expect(
+      new Headers(fetcher.mock.calls[0]?.[1]?.headers).get(
+        "x-stripe-radar-session",
+      ),
+    ).toBeNull();
+  });
+
   it("skips collection during SSR and forwards protected requests", async () => {
     const { client, fetcher } = setup();
     expect((await client.signUp.email(signup)).error).toBeNull();

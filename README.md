@@ -1,6 +1,6 @@
 # Account Evaluations for Better Auth
 
-Stripe account risk checks for Better Auth email/password and social signup and login, with a Next.js email/password example.
+Stripe account risk checks for Better Auth signup and sign-in, with a Next.js email/password example.
 
 See the [plugin README](packages/account-evaluations/README.md) for installation, integration, and behavior.
 
@@ -44,7 +44,7 @@ Use test keys from the same Stripe account with access to the v2 Signals API. Ru
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution instructions and the Contributor License Agreement.
 
-Run `npm test` and `npm run typecheck` locally.
+Run `npm test`, `npm run typecheck`, and `npm run test:package` locally. The auth flow tests run Better Auth 1.7.7's request handlers and in-memory database adapter. They substitute Stripe, message delivery, and external provider or authenticator responses, and check whether an attempt creates a user or session and what decision Radar reports.
 
 For the optional [sandbox integration tests](tests/integration/stripe.ts), set the matching test keys above, run `npx playwright install chromium`, then `npm run test:stripe`. Results are saved to `test-results/live-stripe-results.json`.
 

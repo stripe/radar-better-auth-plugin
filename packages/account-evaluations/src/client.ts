@@ -1,6 +1,6 @@
 import type { BetterAuthClientPlugin } from "better-auth/client";
 import type { accountEvaluations } from "./index.js";
-import { RADAR_SESSION_HEADER, protectedPaths } from "./shared.js";
+import { RADAR_SESSION_HEADER, browserCollectionPaths } from "./shared.js";
 
 export { RADAR_SESSION_HEADER } from "./shared.js";
 
@@ -139,7 +139,7 @@ export function accountEvaluationsClient(
           async onRequest(ctx) {
             const pathname = new URL(ctx.url, "http://localhost").pathname;
             if (
-              !protectedPaths.some((path) => pathname.endsWith(path)) ||
+              !browserCollectionPaths.some((path) => pathname.endsWith(path)) ||
               ctx.method.toUpperCase() !== "POST"
             )
               return;
