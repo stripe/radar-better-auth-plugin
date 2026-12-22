@@ -8,7 +8,6 @@ import {
   isAPIError,
 } from "better-auth/api";
 import {
-  radarSessionId,
   RADAR_SESSION_HEADER,
   MAX_ID_LENGTH,
   MAX_CONTACT_EMAIL_LENGTH,
@@ -171,7 +170,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
   ): ClientDetails {
     // Try using the Radar Session first (this provides the most accurate signal)
     const headers = ctx.headers ?? ctx.request?.headers;
-    const token = radarSessionId(headers?.get(RADAR_SESSION_HEADER));
+    const token = headers?.get(RADAR_SESSION_HEADER)?.slice(0, MAX_ID_LENGTH);
     if (token) {
       return { radar_session: token };
     }
@@ -213,8 +212,8 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
       throw deviceError(saved.error);
 
     // Radar session found
-    const token = radarSessionId(saved.radar_session);
-    if (token) return { radar_session: token };
+    if (typeof saved.radar_session === "string" && saved.radar_session)
+      return { radar_session: saved.radar_session.slice(0, MAX_ID_LENGTH) };
 
     // Radar session not found, but fallback was found
     if (isRecord(saved.data) && typeof saved.data.ip === "string") {

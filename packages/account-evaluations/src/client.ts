@@ -1,6 +1,6 @@
 import type { BetterAuthClientPlugin } from "better-auth/client";
 import type { accountEvaluations } from "./index.js";
-import { radarSessionId, RADAR_SESSION_HEADER } from "./shared.js";
+import { MAX_ID_LENGTH, RADAR_SESSION_HEADER } from "./shared.js";
 
 export { RADAR_SESSION_HEADER } from "./shared.js";
 
@@ -128,9 +128,9 @@ export function accountEvaluationsClient(
           );
         }),
       ]);
-      const id = radarSessionId(session);
-      if (!id) throw new Error("Device verification failed. Please try again.");
-      return id;
+      if (typeof session !== "string" || !session)
+        throw new Error("Device verification failed. Please try again.");
+      return session.slice(0, MAX_ID_LENGTH);
     } finally {
       if (timer) clearTimeout(timer);
     }

@@ -383,16 +383,7 @@ describe.each(["database", "cookie"] as const)(
         expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
           customerId: "cus_social",
           activity,
-          clientDetails:
-            radar === "rse_start"
-              ? { radar_session: radar }
-              : {
-                  data: {
-                    ip: "203.0.113.10",
-                    user_agent: "test-browser",
-                    referrer: `${baseURL}/login`,
-                  },
-                },
+          clientDetails: { radar_session: radar },
         });
         expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ activity, status: "blocked" }),
@@ -400,7 +391,7 @@ describe.each(["database", "cookie"] as const)(
       },
     );
 
-    it.each([null, "invalid"])(
+    it.each([null, ""])(
       "preserves the initiating request's IP fallback (%s)",
       async (radar) => {
         const app = await setup({}, { account: { storeStateStrategy } });
@@ -679,13 +670,13 @@ describe("social authentication policies", () => {
     expect(app.db.session).toHaveLength(1);
   });
 
-  it("preserves missing evidence for a malformed Radar header until the verified callback", async () => {
+  it("preserves missing evidence for an empty Radar header until the verified callback", async () => {
     const onError = vi.fn();
     const app = await setup(
       { failureMode: "closed", onError },
       { advanced: { ipAddress: { disableIpTracking: true } } },
     );
-    const flow = await app.start({ "x-stripe-radar-session": "invalid" });
+    const flow = await app.start({ "x-stripe-radar-session": "" });
     expect(onError).not.toHaveBeenCalled();
     const response = await app.complete(flow);
     expect(
@@ -754,7 +745,7 @@ describe("social authentication policies", () => {
   });
 
   it.each(["registration", "login"])(
-    "blocks high-risk ID-token %s using malformed-header IP fallback",
+    "blocks high-risk ID-token %s with a malformed Radar ID",
     async (activity) => {
       const app = await setup({ resolveCustomer: async () => "cus_social" });
       if (activity === "login") expect((await app.idToken()).status).toBe(200);
@@ -790,7 +781,7 @@ describe("social authentication policies", () => {
       expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
         customerId: "cus_social",
         activity,
-        clientDetails: { data: { ip: "203.0.113.10" } },
+        clientDetails: { radar_session: "invalid" },
       });
       expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ activity, status: "blocked" }),
