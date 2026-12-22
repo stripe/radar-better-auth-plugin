@@ -9,8 +9,8 @@ import {
 } from "better-auth/api";
 import {
   RADAR_SESSION_HEADER,
-  isProtectedPath,
-  isSocialCallback,
+  MAX_ID_LENGTH,
+  MAX_CONTACT_EMAIL_LENGTH,
 } from "./shared.js";
 import {
   createStripeAccountEvaluationsClient,
@@ -170,16 +170,17 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
   ): ClientDetails {
     // Try using the Radar Session first (this provides the most accurate signal)
     const headers = ctx.headers ?? ctx.request?.headers;
-    const token = headers?.get(RADAR_SESSION_HEADER);
-    if (token && /^rse_[a-zA-Z0-9_]{1,250}$/.test(token)) {
+    const token = headers?.get(RADAR_SESSION_HEADER)?.slice(0, MAX_ID_LENGTH);
+    if (token) {
       return { radar_session: token };
     }
 
     // Fall back to using IP/user-agent/referrer
     const ip = headers ? getIP(headers, ctx.context.options) : null;
     if (ip) {
-      const userAgent = headers?.get("user-agent");
-      const referrer = headers?.get("referer");
+      // Stripe limits each optional device field to 5,000 characters.
+      const userAgent = headers?.get("user-agent")?.slice(0, 5000);
+      const referrer = headers?.get("referer")?.slice(0, 5000);
       return {
         data: {
           ip,
@@ -196,8 +197,6 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
   async function evaluationDeviceDetails(
     ctx: GenericEndpointContext,
   ): Promise<ClientDetails> {
-    if (!isSocialCallback(ctx.path)) return deviceDetailsFromRequest(ctx);
-
     // Our goal is to recover the device details from the initial before hook.
     const saved = (await getOAuthState())?.serverContext
       ?.accountEvaluationsDevice;
@@ -213,8 +212,8 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
       throw deviceError(saved.error);
 
     // Radar session found
-    if (typeof saved.radar_session === "string")
-      return { radar_session: saved.radar_session };
+    if (typeof saved.radar_session === "string" && saved.radar_session)
+      return { radar_session: saved.radar_session.slice(0, MAX_ID_LENGTH) };
 
     // Radar session not found, but fallback was found
     if (isRecord(saved.data) && typeof saved.data.ip === "string") {
@@ -261,13 +260,18 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
     let evaluation: Evaluation;
     try {
       // Customer ID validation
-      const customerId = await options.resolveCustomer?.(user);
+      const customerId = (await options.resolveCustomer?.(user))?.slice(
+        0,
+        MAX_ID_LENGTH,
+      );
       if (activity === "login" && !customerId)
         throw new Error("Login evaluation requires a Stripe Customer.");
       if (customerId && !/^cus_[a-zA-Z0-9]+$/.test(customerId))
         throw new Error("Invalid Stripe customer ID.");
 
-      account = customerId ? { customerId } : { contactEmail: user.email };
+      account = customerId
+        ? { customerId }
+        : { contactEmail: user.email.slice(0, MAX_CONTACT_EMAIL_LENGTH) };
       evaluation = validateEvaluation(
         await client.evaluate({ ...account, activity, clientDetails }),
         activity === "registration"
@@ -310,7 +314,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
 
   return {
     id: "account-evaluations",
-    version: "0.1.7",
+    version: "0.1.8",
     init() {
       return {
         options: {
@@ -318,7 +322,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
             user: {
               create: {
                 async before(user, ctx) {
-                  if (!ctx || !isProtectedPath(ctx.path)) return;
+                  if (!ctx) return;
                   try {
                     requestState(ctx).registration = true;
                   } catch (error) {
@@ -331,7 +335,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
             session: {
               create: {
                 async before(session, ctx) {
-                  if (!ctx || !isProtectedPath(ctx.path)) return;
+                  if (!ctx) return;
                   let user;
                   try {
                     if (requestState(ctx).registration) return;
@@ -356,10 +360,9 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
     hooks: {
       before: [
         {
-          matcher: (ctx) => isProtectedPath(ctx.path),
+          matcher: () => true,
           handler: createAuthMiddleware(async (ctx) => {
             try {
-              // Initialize the request state for all protected paths
               (ctx.context as StateContext).accountEvaluationsState =
                 new RequestState();
 
@@ -382,7 +385,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
       ],
       after: [
         {
-          matcher: (ctx) => isProtectedPath(ctx.path),
+          matcher: () => true,
           handler: createAuthMiddleware(async (ctx) => {
             try {
               const state = (ctx.context as StateContext)

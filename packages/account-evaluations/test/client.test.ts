@@ -85,22 +85,7 @@ describe("publishable-key client configuration", () => {
     }
   });
 
-  it("attaches a Radar Session to the Google One Tap POST", async () => {
-    stubBrowser();
-    const { client, fetcher } = setup();
-    await client.$fetch("/one-tap/callback", {
-      method: "POST",
-      body: { idToken: "test-token" },
-    });
-    expect(createRadarSession).toHaveBeenCalledOnce();
-    expect(
-      new Headers(fetcher.mock.calls[0]?.[1]?.headers).get(
-        "x-stripe-radar-session",
-      ),
-    ).toBe("rse_default");
-  });
-
-  it("sends device evidence only to protected POSTs under the auth base URL", async () => {
+  it("sends device evidence only to POSTs under the auth base URL", async () => {
     const collect = vi.fn(async () => "rse_scoped");
     const { client, fetcher } = setup(
       { createRadarSession: collect, preload: false },
@@ -110,7 +95,7 @@ describe("publishable-key client configuration", () => {
       "https://other.example/custom/auth/sign-in/email-otp",
       "http://localhost:3000/other/sign-in/email-otp",
       "/two-factor/verify-otp",
-      "/sign-in/email-otp",
+      "http://localhost:3000/custom/auth-other/login",
     ]) {
       await client.$fetch(path, { method: "POST" });
     }
@@ -119,8 +104,8 @@ describe("publishable-key client configuration", () => {
       fetcher.mock.calls.map(([, init]) =>
         new Headers(init?.headers).get("x-stripe-radar-session"),
       ),
-    ).toEqual([null, null, null, "rse_scoped"]);
-    expect(fetcher.mock.calls.at(-1)?.[1]?.redirect).toBe("error");
+    ).toEqual([null, null, "rse_scoped", null]);
+    expect(fetcher.mock.calls[2]?.[1]?.redirect).toBe("error");
   });
 
   it("skips collection during SSR and forwards protected requests", async () => {

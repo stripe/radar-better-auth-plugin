@@ -41,10 +41,12 @@ function setup(evaluation: unknown = fixture()) {
 describe("official Stripe SDK adapter", () => {
   it("uses the generated v2 Signals resources", async () => {
     const { client, evaluationsCreate, activitiesCreate } = setup();
+    const customerId = "cus_".padEnd(50, "a");
+    const radarSession = "rse_".padEnd(50, "b");
     const evaluation = await client.evaluate({
-      customerId: "cus_test",
+      customerId: customerId + "extra",
       activity: "registration",
-      clientDetails: { radar_session: "rse_test" },
+      clientDetails: { radar_session: radarSession + "extra" },
     });
     expect(evaluation).toEqual({
       id: "acctevl_test",
@@ -53,7 +55,7 @@ describe("official Stripe SDK adapter", () => {
       riskLevel: "highest",
     });
     await client.reportDecision({
-      customerId: "cus_test",
+      customerId: customerId + "extra",
       evaluationId: evaluation.id,
       activity: "registration",
       status: "blocked",
@@ -61,13 +63,13 @@ describe("official Stripe SDK adapter", () => {
 
     expect(evaluationsCreate).toHaveBeenCalledWith(
       {
-        account_details: { customer: "cus_test" },
+        account_details: { customer: customerId },
         requested_signals: ["user_multi_accounting"],
         account_activity_details: {
           data: {
             type: "registration_attempt",
             registration_attempt: {
-              client_details: { radar_session: "rse_test" },
+              client_details: { radar_session: radarSession },
             },
           },
         },
@@ -79,7 +81,7 @@ describe("official Stripe SDK adapter", () => {
     );
     expect(activitiesCreate).toHaveBeenCalledWith(
       {
-        account_details: { customer: "cus_test" },
+        account_details: { customer: customerId },
         account_evaluation: "acctevl_test",
         type: "registration_decision",
         registration_decision: { status: "blocked" },
@@ -133,13 +135,14 @@ describe("official Stripe SDK adapter", () => {
 
   it("uses inline contact email for entityless evaluations and decisions", async () => {
     const { client, evaluationsCreate, activitiesCreate } = setup();
+    const contactEmail = "a@example.com".padStart(5_000, "a");
     const evaluation = await client.evaluate({
-      contactEmail: "user@example.com",
+      contactEmail: contactEmail + "extra",
       activity: "registration",
       clientDetails: { radar_session: "rse_test" },
     });
     await client.reportDecision({
-      contactEmail: "user@example.com",
+      contactEmail: contactEmail + "extra",
       evaluationId: evaluation.id,
       activity: "registration",
       status: "allowed",
@@ -148,7 +151,7 @@ describe("official Stripe SDK adapter", () => {
     expect(evaluationsCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         account_details: {
-          data: { contact_email: "user@example.com" },
+          data: { contact_email: contactEmail },
         },
       }),
       expect.objectContaining({ apiVersion: "2026-10-14.preview" }),
@@ -156,7 +159,7 @@ describe("official Stripe SDK adapter", () => {
     expect(activitiesCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         account_details: {
-          data: { contact_email: "user@example.com" },
+          data: { contact_email: contactEmail },
         },
       }),
       expect.objectContaining({ apiVersion: "2026-10-14.preview" }),

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import Stripe from "stripe";
+import { MAX_ID_LENGTH, MAX_CONTACT_EMAIL_LENGTH } from "./shared.js";
 
 export const STRIPE_API_VERSION: Stripe.LatestApiVersion = "2026-10-14.preview";
 
@@ -104,21 +105,32 @@ export function createStripeAccountEvaluationsClient(
       typescript: true,
       appInfo: {
         name: "@stripe/radar-better-auth",
-        version: "0.1.7",
+        version: "0.1.8",
       },
     });
 
   function accountDetails(
     reference: AccountReference,
   ): Stripe.V2.Signals.AccountEvaluationCreateParams.AccountDetails {
-    if (reference.customerId) return { customer: reference.customerId };
+    if (reference.customerId)
+      return { customer: reference.customerId.slice(0, MAX_ID_LENGTH) };
     return {
-      data: { contact_email: reference.contactEmail },
+      data: {
+        contact_email: reference.contactEmail?.slice(
+          0,
+          MAX_CONTACT_EMAIL_LENGTH,
+        ),
+      },
     };
   }
 
   return {
     async evaluate({ activity, clientDetails, ...reference }) {
+      if ("radar_session" in clientDetails) {
+        clientDetails = {
+          radar_session: clientDetails.radar_session.slice(0, MAX_ID_LENGTH),
+        };
+      }
       const signal: Signal =
         activity === "registration"
           ? "user_multi_accounting"

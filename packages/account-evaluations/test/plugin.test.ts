@@ -219,6 +219,22 @@ describe("Better Auth integration", () => {
     expect(app.client.reportDecision).not.toHaveBeenCalled();
   });
 
+  it("evaluates and reports with truncated IDs even in fail-open mode", async () => {
+    const customerId = "cus_".padEnd(50, "a");
+    const radar_session = "rse_".padEnd(50, "b");
+    const app = setup({ resolveCustomer: async () => customerId + "extra" });
+    app.setScore(80);
+    expect((await app.signup(undefined, radar_session + "extra")).status).toBe(
+      403,
+    );
+    expect(app.client.evaluate).toHaveBeenCalledWith(
+      expect.objectContaining({ customerId, clientDetails: { radar_session } }),
+    );
+    expect(app.client.reportDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ customerId, status: "blocked" }),
+    );
+  });
+
   it("uses a resolved customer without adding a field to the user", async () => {
     const app = setup({ resolveCustomer: async () => "cus_existing" });
     const signup = await app.signup();
@@ -426,11 +442,11 @@ describe("Better Auth integration", () => {
             "",
             "rse_",
             "rse_invalid!",
-            `rse_${"a".repeat(251)}`,
+            "rse_".padEnd(49, "a") + "!a",
           ].map((radar) => ({ path, radar })),
         ),
       )(
-        "$path blocks high-risk attempts with IP fallback ($radar)",
+        "$path blocks high-risk attempts with Radar or IP fallback ($radar)",
         async ({ path, radar }) => {
           const onError = vi.fn();
           const onDecision = vi.fn();
@@ -475,16 +491,15 @@ describe("Better Auth integration", () => {
           expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith({
             customerId: "cus_existing",
             activity,
-            clientDetails:
-              radar === "rse_valid"
-                ? { radar_session: radar }
-                : {
-                    data: {
-                      ip: "203.0.113.10",
-                      user_agent: "test-agent",
-                      referrer: "https://example.com/register",
-                    },
+            clientDetails: radar
+              ? { radar_session: radar.slice(0, 50) }
+              : {
+                  data: {
+                    ip: "203.0.113.10",
+                    user_agent: "test-agent",
+                    referrer: "https://example.com/register",
                   },
+                },
           });
           expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith({
             customerId: "cus_existing",
@@ -505,14 +520,7 @@ describe("Better Auth integration", () => {
 
       it.each(
         ["/sign-up/email", "/sign-in/email"].flatMap((path) =>
-          [
-            null,
-            "invalid",
-            "",
-            "rse_",
-            "rse_invalid!",
-            `rse_${"a".repeat(251)}`,
-          ].map((radar) => ({ path, radar })),
+          [null, ""].map((radar) => ({ path, radar })),
         ),
       )(
         "$path handles missing evidence ($radar) before creating a session",
@@ -609,14 +617,7 @@ describe("Better Auth integration", () => {
     },
   );
 
-  it.each([
-    null,
-    "invalid",
-    "",
-    "rse_",
-    "rse_invalid!",
-    `rse_${"a".repeat(251)}`,
-  ])(
+  it.each([null, ""])(
     "derives fallback details using Better Auth's configured headers and proxies (%s)",
     async (radar) => {
       const app = setup(
