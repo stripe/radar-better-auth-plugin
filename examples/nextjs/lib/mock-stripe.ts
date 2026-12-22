@@ -1,24 +1,27 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AccountEvaluationsClient } from "@stripe/radar-better-auth";
 
-/** Deterministic local-only Customer mapping; these IDs are never sent to Stripe. */
+function mockScore(email: string) {
+  if (email.includes("high_scoring_email")) return 80;
+  if (email.includes("elevated_scoring_email")) return 65;
+  return 20;
+}
+
+/** Keep the fixture score in a bounded, deterministic local Customer ID. */
 export async function resolveMockCustomer(user: { email: string }) {
-  return `cus_mock${Buffer.from(user.email).toString("hex")}`;
+  const hash = createHash("sha256")
+    .update(user.email)
+    .digest("hex")
+    .slice(0, 32);
+  return `cus_mock${mockScore(user.email)}${hash}`;
 }
 
 /** Local score fixtures. */
 export const mockStripe: AccountEvaluationsClient = {
   async evaluate({ customerId, contactEmail, activity }) {
-    const email =
-      contactEmail ??
-      (customerId?.startsWith("cus_mock")
-        ? Buffer.from(customerId.slice("cus_mock".length), "hex").toString()
-        : "");
-    const score = email.includes("high_scoring_email")
-      ? 80
-      : email.includes("elevated_scoring_email")
-        ? 65
-        : 20;
+    const score = contactEmail
+      ? mockScore(contactEmail)
+      : Number(customerId?.match(/^cus_mock(80|65|20)/)?.[1] ?? 20);
     return {
       id: `acctevl_mock${randomUUID().replaceAll("-", "")}`,
       signal:

@@ -7,7 +7,12 @@ import {
   getOAuthState,
   isAPIError,
 } from "better-auth/api";
-import { RADAR_SESSION_HEADER } from "./shared.js";
+import {
+  radarSessionId,
+  RADAR_SESSION_HEADER,
+  MAX_ID_LENGTH,
+  MAX_CONTACT_EMAIL_LENGTH,
+} from "./shared.js";
 import {
   createStripeAccountEvaluationsClient,
   validateEvaluation,
@@ -166,8 +171,8 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
   ): ClientDetails {
     // Try using the Radar Session first (this provides the most accurate signal)
     const headers = ctx.headers ?? ctx.request?.headers;
-    const token = headers?.get(RADAR_SESSION_HEADER);
-    if (token && /^rse_[a-zA-Z0-9_]{1,250}$/.test(token)) {
+    const token = radarSessionId(headers?.get(RADAR_SESSION_HEADER));
+    if (token) {
       return { radar_session: token };
     }
 
@@ -208,8 +213,8 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
       throw deviceError(saved.error);
 
     // Radar session found
-    if (typeof saved.radar_session === "string")
-      return { radar_session: saved.radar_session };
+    const token = radarSessionId(saved.radar_session);
+    if (token) return { radar_session: token };
 
     // Radar session not found, but fallback was found
     if (isRecord(saved.data) && typeof saved.data.ip === "string") {
@@ -256,13 +261,18 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
     let evaluation: Evaluation;
     try {
       // Customer ID validation
-      const customerId = await options.resolveCustomer?.(user);
+      const customerId = (await options.resolveCustomer?.(user))?.slice(
+        0,
+        MAX_ID_LENGTH,
+      );
       if (activity === "login" && !customerId)
         throw new Error("Login evaluation requires a Stripe Customer.");
       if (customerId && !/^cus_[a-zA-Z0-9]+$/.test(customerId))
         throw new Error("Invalid Stripe customer ID.");
 
-      account = customerId ? { customerId } : { contactEmail: user.email };
+      account = customerId
+        ? { customerId }
+        : { contactEmail: user.email.slice(0, MAX_CONTACT_EMAIL_LENGTH) };
       evaluation = validateEvaluation(
         await client.evaluate({ ...account, activity, clientDetails }),
         activity === "registration"
