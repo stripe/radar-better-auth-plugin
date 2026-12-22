@@ -15,6 +15,26 @@ const customer = { resolveCustomer: async () => "cus_test" };
 const ip = "203.0.113.4";
 const ipHeaders = { "x-forwarded-for": ip };
 
+it("bounds oversized fallback headers before evaluation", async () => {
+  const app = setup(customer);
+  const limit = "a".repeat(5000);
+  await app.postJSON(
+    "/sign-up/email",
+    { name: "Test", email, password },
+    null,
+    {
+      ...ipHeaders,
+      "user-agent": limit + "x",
+      referer: limit + "y",
+    },
+  );
+  expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      clientDetails: { data: { ip, user_agent: limit, referrer: limit } },
+    }),
+  );
+});
+
 it("blocks username and phone password sign-ins without adding a session", async () => {
   let code = "";
   const app = setup(customer, {
@@ -213,7 +233,7 @@ it.each([20, 80])(
   },
 );
 
-it("scores the password once, skips second-factor verification, and reports a later trusted login", async () => {
+it("scores both login steps and reports only the completed session", async () => {
   let otp = "";
   const app = setup(customer, {
     plugins: [
@@ -238,25 +258,16 @@ it("scores the password once, skips second-factor verification, and reports a la
   expect(app.client.evaluate).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ activity: "login" }),
   );
+  expect(app.client.reportDecision).not.toHaveBeenCalled();
   const cookie = sessionCookies(challenge);
   await app.postJSON("/two-factor/send-otp", {}, null, { cookie });
   const verified = await app.request(
     "/two-factor/verify-otp",
     { code: otp, trustDevice: true },
-    null,
+    "rse_verified",
     { cookie },
   );
   expect(await verified.json()).toMatchObject({ token: expect.any(String) });
-  expect(app.client.evaluate).toHaveBeenCalledTimes(1);
-  expect(app.client.reportDecision).not.toHaveBeenCalled();
-
-  const trusted = await app.request(
-    "/sign-in/email",
-    { email, password },
-    "rse_trusted",
-    { cookie: sessionCookies(verified) },
-  );
-  expect(await trusted.json()).toMatchObject({ token: expect.any(String) });
   expect(app.client.evaluate).toHaveBeenCalledTimes(2);
   expect(app.client.reportDecision).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ activity: "login", status: "allowed" }),

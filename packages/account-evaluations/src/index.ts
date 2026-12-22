@@ -7,11 +7,7 @@ import {
   getOAuthState,
   isAPIError,
 } from "better-auth/api";
-import {
-  RADAR_SESSION_HEADER,
-  isProtectedPath,
-  isSocialCallback,
-} from "./shared.js";
+import { RADAR_SESSION_HEADER } from "./shared.js";
 import {
   createStripeAccountEvaluationsClient,
   validateEvaluation,
@@ -178,8 +174,9 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
     // Fall back to using IP/user-agent/referrer
     const ip = headers ? getIP(headers, ctx.context.options) : null;
     if (ip) {
-      const userAgent = headers?.get("user-agent");
-      const referrer = headers?.get("referer");
+      // Stripe limits each optional device field to 5,000 characters.
+      const userAgent = headers?.get("user-agent")?.slice(0, 5000);
+      const referrer = headers?.get("referer")?.slice(0, 5000);
       return {
         data: {
           ip,
@@ -196,8 +193,6 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
   async function evaluationDeviceDetails(
     ctx: GenericEndpointContext,
   ): Promise<ClientDetails> {
-    if (!isSocialCallback(ctx.path)) return deviceDetailsFromRequest(ctx);
-
     // Our goal is to recover the device details from the initial before hook.
     const saved = (await getOAuthState())?.serverContext
       ?.accountEvaluationsDevice;
@@ -310,7 +305,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
 
   return {
     id: "account-evaluations",
-    version: "0.1.7",
+    version: "0.1.8",
     init() {
       return {
         options: {
@@ -318,7 +313,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
             user: {
               create: {
                 async before(user, ctx) {
-                  if (!ctx || !isProtectedPath(ctx.path)) return;
+                  if (!ctx) return;
                   try {
                     requestState(ctx).registration = true;
                   } catch (error) {
@@ -331,7 +326,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
             session: {
               create: {
                 async before(session, ctx) {
-                  if (!ctx || !isProtectedPath(ctx.path)) return;
+                  if (!ctx) return;
                   let user;
                   try {
                     if (requestState(ctx).registration) return;
@@ -356,10 +351,9 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
     hooks: {
       before: [
         {
-          matcher: (ctx) => isProtectedPath(ctx.path),
+          matcher: () => true,
           handler: createAuthMiddleware(async (ctx) => {
             try {
-              // Initialize the request state for all protected paths
               (ctx.context as StateContext).accountEvaluationsState =
                 new RequestState();
 
@@ -382,7 +376,7 @@ export function accountEvaluations(options: AccountEvaluationsConfig) {
       ],
       after: [
         {
-          matcher: (ctx) => isProtectedPath(ctx.path),
+          matcher: () => true,
           handler: createAuthMiddleware(async (ctx) => {
             try {
               const state = (ctx.context as StateContext)

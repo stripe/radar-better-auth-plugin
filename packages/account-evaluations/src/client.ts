@@ -1,6 +1,6 @@
 import type { BetterAuthClientPlugin } from "better-auth/client";
 import type { accountEvaluations } from "./index.js";
-import { RADAR_SESSION_HEADER, browserCollectionPaths } from "./shared.js";
+import { RADAR_SESSION_HEADER } from "./shared.js";
 
 export { RADAR_SESSION_HEADER } from "./shared.js";
 
@@ -14,8 +14,7 @@ function isCollectionDestination(url: URL | string, baseURL?: string) {
     const target = new URL(url, origin);
     const prefix = base.pathname.replace(/\/$/, "");
     return (
-      target.origin === base.origin &&
-      browserCollectionPaths.some((path) => target.pathname === prefix + path)
+      target.origin === base.origin && target.pathname.startsWith(prefix + "/")
     );
   } catch {
     // A relative URL without a browser origin has no known destination.
